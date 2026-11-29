@@ -67,6 +67,7 @@ Metadata:
         Parameters:
           - MirrorImageName
           - MirroringFrequency
+          - CronExpression
           - LogRetention
       - Label:
           default: "Error Alerting"
