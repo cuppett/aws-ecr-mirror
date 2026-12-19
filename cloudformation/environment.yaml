@@ -419,8 +419,18 @@ Resources:
                 Action:
                   - "dynamodb:Scan"
                   - "dynamodb:Query"
+                  - "dynamodb:UpdateItem"
                 Resource:
                   - !GetAtt ImageMirrorTable.Arn
+        - PolicyName: !Join [ "-", [ !Ref "AWS::StackName", "events-policy" ]]
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: "Allow"
+                Action:
+                  - "events:PutEvents"
+                Resource:
+                  - !Join [ ":", ["arn:aws:events", !Ref "AWS::Region", !Ref "AWS::AccountId", "event-bus/default"]]
         - PolicyName: !Join [ "-", [ !Ref "AWS::StackName", "batch-policy" ]]
           PolicyDocument:
             Version: "2012-10-17"

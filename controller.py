@@ -4,9 +4,11 @@ from operator import itemgetter
 
 import boto3
 import hashlib
+import json
 import subprocess
 import sys
 import traceback
+from datetime import datetime, timezone
 
 from helpers import seed_auth
 
@@ -72,7 +74,63 @@ def get_image_digest(image_url: str) -> str:
         return result_digest
 
 
-def identify_targets(row: dict) -> list:
+def observe_row(table, row: dict, source_digest: str) -> None:
+    """Record remote-image observation state and emit an event on transition.
+
+    Observe-only rows (no Destination attribute) track a remote image's
+    digest and last-seen time in the mirror table. On a digest change, an
+    event is emitted to the default EventBridge bus BEFORE the digest is
+    persisted: a failed PutEvents leaves the old digest in place, so the
+    transition retries on the next sweep (at-least-once delivery). The
+    first observation of a row seeds state silently — pipelines fire on
+    their own schedule at creation, so no event storm on first sweep.
+    """
+    source = row["Source"]
+    now = datetime.now(timezone.utc).isoformat()
+    previous_digest = row.get("Digest", "")
+
+    if source_digest == previous_digest:
+        table.update_item(
+            Key={"Source": source},
+            UpdateExpression="SET LastSeen = :now",
+            ExpressionAttributeValues={":now": now},
+        )
+        print("Observed " + source + " (unchanged).")
+        return
+
+    events_client = boto3.client("events")
+    try:
+        events_client.put_events(
+            Entries=[{
+                "EventBusName": "default",
+                "Source": "ecr-mirror",
+                "DetailType": "Remote Image Updated",
+                "Detail": json.dumps({
+                    "source": source,
+                    "digest": source_digest,
+                    "previous-digest": previous_digest,
+                    "last-seen": now,
+                }),
+            }]
+        )
+    except Exception:
+        # Keep the old digest so the transition retries next sweep.
+        print("ERROR: PutEvents failed for " + source)
+        return
+
+    table.update_item(
+        Key={"Source": source},
+        UpdateExpression="SET Digest = :digest, LastSeen = :now, LastChanged = :now",
+        ExpressionAttributeValues={
+            ":digest": source_digest,
+            ":now": now,
+        },
+    )
+    print("Observed " + source + " (" + ("new" if not previous_digest else "changed")
+          + "), event emitted.")
+
+
+def identify_targets(row: dict, source_digest: str) -> list:
     # Accumulate the destinations
     destinations = []
     if "Destination" in row:
@@ -84,12 +142,6 @@ def identify_targets(row: dict) -> list:
         else:
             for dest in row["Destination"].split(","):
                 destinations.append(dest)
-
-    # Check the tags
-    source_digest = get_image_digest(row["Source"])
-    if len(source_digest) < 64:
-        print("Unable to determine source digest for " + row["Source"] + "; skipping.")
-        return []
 
     to_remove = []
     for dest in destinations:
@@ -152,11 +204,21 @@ if __name__ == '__main__':
     for item in rows:
         try:
             print("Evaluating mirror for: " + item["Source"])
-            destination_list = identify_targets(item)
+
+            # Check the source once per row (observe + mirror share the digest).
+            source_digest = get_image_digest(item["Source"])
+            if len(source_digest) < 64:
+                print("Unable to determine source digest for " + item["Source"] + "; skipping.")
+                continue
+
+            destination_list = identify_targets(item, source_digest)
 
             # Submit the required batch jobs
             if len(destination_list) > 0:
                 submit_mirror_job(sys.argv[2], sys.argv[3], item["Source"], destination_list)
+            elif "Destination" not in item:
+                # Observe-only row: record state and emit an event on digest change.
+                observe_row(table, item, source_digest)
             else:
                 print("No mirroring required.")
         except:

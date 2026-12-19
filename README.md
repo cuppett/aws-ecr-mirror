@@ -50,6 +50,44 @@ comma-separated strings or a string list.
 | docker.io/library/postgres:14        | 1656633600    | 0123456789.dkr.ecr.us-east-1.amazonaws.com/postgres:14,0123456789.dkr.ecr.us-east-1.amazonaws.com/postgres:latest  |
 | registry.fedoraproject.org/fedora:35 |               | 0123456789.dkr.ecr.us-east-1.amazonaws.com/fedora:35                                                               |
 
+### Observe-Only Rows
+
+A row with **no `Destination` attribute** becomes an observer: the controller
+inspects the remote image on every sweep and records state in three
+DynamoDB attributes (schemaless — no table change required):
+
+| Attribute     | Meaning                                                     |
+|---------------|-------------------------------------------------------------|
+| `Digest`      | Last observed top-level manifest/index digest (sha256:...)   |
+| `LastSeen`    | Timestamp of the last successful inspection (heartbeat)      |
+| `LastChanged` | Timestamp of the most recent digest transition               |
+
+Example — watch a remote image without mirroring it:
+
+```
+Source: registry.fedoraproject.org/fedora:42
+```
+
+On a digest transition, the controller emits an event to the **default
+EventBridge bus** before persisting the new digest:
+
+- Source: `ecr-mirror` (the `aws.ecr` source is reserved for AWS)
+- DetailType: `Remote Image Updated`
+- Detail: `source` (the full `registry/repo:tag` ref), `digest`,
+  `previous-digest`, `last-seen`
+
+Event-first ordering means a failed `PutEvents` leaves the old digest in
+place and the transition retries on the next sweep (at-least-once
+delivery — a duplicate event is harmless for tag-based pipeline triggers).
+The first observation of a new row seeds state silently without emitting
+an event, so adding rows never event-storms the pipelines.
+
+Pipelines can subscribe to these events via the `PipelineRemoteTrigger`
+and `RemoteImages` parameters of [aws-codebuild-podman]'s
+`03_codepipeline_containers.yaml` — one pipeline can follow several
+remote images (e.g. a builder and a runtime image) with a single rule,
+matching the full `registry/repo:tag` refs listed in `RemoteImages`.
+
 ## Pre-requisites
 
 - [aws-codebuild-podman] tools & resources configured and available in your account
