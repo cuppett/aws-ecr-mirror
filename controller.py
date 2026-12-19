@@ -139,10 +139,21 @@ def record_observation(table, row: dict, source_digest: str) -> None:
         print("Observed " + source + " (first observation, seeded).")
         return
 
+    if "dkr.ecr" in source:
+        # Private ECR raises native 'ECR Image Action' events on push, so a
+        # duplicate observation event would only add noise. Record the
+        # transition and let the native event drive consumers.
+        table.update_item(
+            Key={"Source": source},
+            UpdateExpression="SET Digest = :digest, LastSeen = :now, LastChanged = :now",
+            ExpressionAttributeValues={":digest": source_digest, ":now": now},
+        )
+        print("Observed " + source + " (changed; ECR source, native event only).")
+        return
+
     if not emit_update_event(source, source_digest, previous_digest, "observation"):
         # Keep the old digest so the transition retries next sweep.
         return
-
     table.update_item(
         Key={"Source": source},
         UpdateExpression="SET Digest = :digest, LastSeen = :now, LastChanged = :now",
