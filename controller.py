@@ -98,6 +98,17 @@ def observe_row(table, row: dict, source_digest: str) -> None:
         print("Observed " + source + " (unchanged).")
         return
 
+    if not previous_digest:
+        # First observation of a row seeds state silently: adding rows must
+        # not event-storm the pipelines subscribed to them.
+        table.update_item(
+            Key={"Source": source},
+            UpdateExpression="SET Digest = :digest, LastSeen = :now, LastChanged = :now",
+            ExpressionAttributeValues={":digest": source_digest, ":now": now},
+        )
+        print("Observed " + source + " (first observation, seeded).")
+        return
+
     events_client = boto3.client("events")
     try:
         events_client.put_events(
