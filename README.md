@@ -140,8 +140,18 @@ namespace
 `<stack>-mirror-job-errors` / `<stack>-controller-job-errors` fire to the topic
 on any match. Deliberately no OK actions: a quiet 5-minute period is not
 recovery — it only means no further errors were logged, and a real failure still
-needs investigating regardless of what happens afterward. Leave the parameter
-empty to disable.
+needs investigating regardless of what happens afterward.
+
+A second mechanism covers jobs that die without logging a matching line —
+timeout kills, Fargate Spot reclaims, out-of-memory: an EventBridge rule on
+`Batch Job State Change` sends any `FAILED` job on the mirror or controller
+queue to the same topic. Together the two cover every failure mode: errors the
+scripts report, and failures the platform reports. (The issue also floated
+notifying on *successful* jobs; that was deliberately not added — success is
+the default state and notifying on it would only train everyone to ignore the
+topic.) The topic policy must allow both `cloudwatch.amazonaws.com` and
+`events.amazonaws.com` to publish; the one-time setup is below. Leave the
+parameter empty to disable all of it.
 
 One-time topic setup: CloudWatch **alarms** publish with the
 `cloudwatch.amazonaws.com` service principal, which a stock SNS topic policy

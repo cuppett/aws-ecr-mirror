@@ -26,7 +26,7 @@ Parameters:
     Default: 7
 
   ErrorAlarmSnsTopicArn:
-    Description: Optional SNS topic ARN for error alerts (empty disables). Alarms publish on ERROR/Failure/Traceback matches in the mirror and controller logs. The topic policy must allow cloudwatch.amazonaws.com to publish (one-time setup, see README).
+    Description: Optional SNS topic ARN for error alerts (empty disables). Alarms publish on ERROR/Failure/Traceback/fatal matches in the mirror and controller logs, and a rule notifies the same topic when a Batch job ends FAILED (covers timeout/spot kills that leave no error log line). The topic policy must allow cloudwatch.amazonaws.com and events.amazonaws.com to publish (see README).
     Type: String
     Default: ""
     AllowedPattern: "^$|^arn:aws(-cn)?:sns:[a-z0-9-]+:[0-9]{12}:.+$"
@@ -193,6 +193,26 @@ Resources:
               {
                  "Parameters" : {"repository": <Repository>, "tag": <Tag>}
               }
+
+  FailedJobRule:
+    Type: AWS::Events::Rule
+    Condition: HasErrorAlarm
+    Properties:
+      Description: "Notify the error SNS topic when a mirror or controller Batch job fails"
+      EventPattern:
+        source:
+          - aws.batch
+        detail-type:
+          - Batch Job State Change
+        detail:
+          status:
+            - FAILED
+          jobQueue:
+            - !Ref ControlQueue
+            - !Ref MirrorQueue
+      Targets:
+        - Arn: !Ref ErrorAlarmSnsTopicArn
+          Id: !Join ["-", ["failed-jobs", !Ref "AWS::StackName"]]
 
   ImageMirrorTable:
     Type: AWS::DynamoDB::Table
