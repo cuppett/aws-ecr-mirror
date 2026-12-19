@@ -74,16 +74,46 @@ def get_image_digest(image_url: str) -> str:
         return result_digest
 
 
-def observe_row(table, row: dict, source_digest: str) -> None:
-    """Record remote-image observation state and emit an event on transition.
+def emit_update_event(source: str, digest: str, previous_digest: str, origin: str) -> bool:
+    """Emit a 'Remote Image Updated' event to the default EventBridge bus.
 
-    Observe-only rows (no Destination attribute) track a remote image's
-    digest and last-seen time in the mirror table. On a digest change, an
-    event is emitted to the default EventBridge bus BEFORE the digest is
-    persisted: a failed PutEvents leaves the old digest in place, so the
-    transition retries on the next sweep (at-least-once delivery). The
-    first observation of a row seeds state silently — pipelines fire on
-    their own schedule at creation, so no event storm on first sweep.
+    One detail-type serves both origins so a single EventBridge rule can
+    match either: 'observation' events carry the watched Source ref;
+    'mirror-copy' events (emitted by mirror.py) carry the destination ref,
+    closing the gap where non-ECR mirrors raised no event at all.
+    Returns True only if the event was accepted.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        boto3.client("events").put_events(
+            Entries=[{
+                "EventBusName": "default",
+                "Source": "ecr-mirror",
+                "DetailType": "Remote Image Updated",
+                "Detail": json.dumps({
+                    "source": source,
+                    "digest": digest,
+                    "previous-digest": previous_digest,
+                    "origin": origin,
+                    "last-seen": now,
+                }),
+            }]
+        )
+        return True
+    except Exception:
+        print("ERROR: PutEvents failed for " + source)
+        return False
+
+
+def record_observation(table, row: dict, source_digest: str) -> None:
+    """Record Source observation state for every row and emit on transition.
+
+    Runs for mirror and observe-only rows alike, so Digest / LastSeen /
+    LastChanged are populated on every sweep. On a digest change, the event
+    is emitted BEFORE the digest is persisted: a failed PutEvents leaves the
+    old digest in place, so the transition retries on the next sweep
+    (at-least-once delivery). The first observation of a row seeds state
+    silently — adding rows never event-storms subscribed pipelines.
     """
     source = row["Source"]
     now = datetime.now(timezone.utc).isoformat()
@@ -109,24 +139,8 @@ def observe_row(table, row: dict, source_digest: str) -> None:
         print("Observed " + source + " (first observation, seeded).")
         return
 
-    events_client = boto3.client("events")
-    try:
-        events_client.put_events(
-            Entries=[{
-                "EventBusName": "default",
-                "Source": "ecr-mirror",
-                "DetailType": "Remote Image Updated",
-                "Detail": json.dumps({
-                    "source": source,
-                    "digest": source_digest,
-                    "previous-digest": previous_digest,
-                    "last-seen": now,
-                }),
-            }]
-        )
-    except Exception:
+    if not emit_update_event(source, source_digest, previous_digest, "observation"):
         # Keep the old digest so the transition retries next sweep.
-        print("ERROR: PutEvents failed for " + source)
         return
 
     table.update_item(
@@ -137,8 +151,7 @@ def observe_row(table, row: dict, source_digest: str) -> None:
             ":now": now,
         },
     )
-    print("Observed " + source + " (" + ("new" if not previous_digest else "changed")
-          + "), event emitted.")
+    print("Observed " + source + " (changed), event emitted.")
 
 
 def identify_targets(row: dict, source_digest: str) -> list:
@@ -222,14 +235,19 @@ if __name__ == '__main__':
                 print("Unable to determine source digest for " + item["Source"] + "; skipping.")
                 continue
 
+            # Every row records observation state and emits on Source change.
+            record_observation(table, item, source_digest)
+
+            if "Destination" not in item:
+                # Observe-only row: nothing further to mirror.
+                print("Observe-only row.")
+                continue
+
             destination_list = identify_targets(item, source_digest)
 
             # Submit the required batch jobs
             if len(destination_list) > 0:
                 submit_mirror_job(sys.argv[2], sys.argv[3], item["Source"], destination_list)
-            elif "Destination" not in item:
-                # Observe-only row: record state and emit an event on digest change.
-                observe_row(table, item, source_digest)
             else:
                 print("No mirroring required.")
         except:

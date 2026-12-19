@@ -1,10 +1,42 @@
 import base64
 import boto3
+import json
+import os
 import string
 import subprocess
 import sys
 
 from helpers import seed_auth
+
+
+def emit_copy_event(source: str, destination: str, digest: str) -> None:
+    """Announce a completed outbound mirror copy on the EventBridge bus.
+
+    ECR destinations raise native 'ECR Image Action' events on push, so
+    copies into private ECR are skipped to avoid duplicates; every other
+    destination (ghcr.io, quay.io, ...) gets a 'Remote Image Updated'
+    event with detail.source set to the DESTINATION reference — the same
+    detail-type and shape as the controller's observation events, so one
+    EventBridge rule can trigger a pipeline on either.
+    """
+    try:
+        boto3.client("events").put_events(
+            Entries=[{
+                "EventBusName": "default",
+                "Source": "ecr-mirror",
+                "DetailType": "Remote Image Updated",
+                "Detail": json.dumps({
+                    "source": destination,
+                    "digest": digest,
+                    "origin": "mirror-copy",
+                    "source-image": source,
+                    "destination": destination,
+                }),
+            }]
+        )
+    except Exception:
+        # The copy itself succeeded; a failed announcement must not fail the job.
+        print("ERROR: PutEvents failed for copy to " + destination)
 
 
 def aws_login(ecr, ecr_repository: string) -> int:
@@ -91,12 +123,28 @@ if __name__ == '__main__':
 
     for dest in sys.argv[2:]:
         for x in dest.split(","):
-            # Run skopeo copy for each destination listed.
+            # Run skopeo copy for each destination listed. The pushed digest
+            # is captured so the announcement event can carry it.
+            digest_file = "/tmp/skopeo-copy.digest"
+            if os.path.exists(digest_file):
+                os.remove(digest_file)
             copy_result = subprocess.run(
-                ["skopeo", "copy", "--authfile", "/tmp/auth.json", "--retry-times", "5", "--all", "docker://" + sys.argv[1], "docker://" + x],
+                ["skopeo", "copy", "--authfile", "/tmp/auth.json", "--retry-times", "5", "--all",
+                 "--digestfile", digest_file,
+                 "docker://" + sys.argv[1], "docker://" + x],
                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
             )
             if copy_result.returncode > 0:
                 exit(copy_result.returncode)
+
+            digest = ""
+            if os.path.exists(digest_file):
+                digest = open(digest_file).read().strip()
+
+            # Private ECR raises its own push events; announce every other
+            # destination so downstream consumers (pipelines watching
+            # ghcr.io/quay.io refs) can react to the completed mirror.
+            if "dkr.ecr" not in x:
+                emit_copy_event(sys.argv[1], x, digest)
 
     exit(0)

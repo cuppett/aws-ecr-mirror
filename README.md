@@ -50,43 +50,50 @@ comma-separated strings or a string list.
 | docker.io/library/postgres:14        | 1656633600    | 0123456789.dkr.ecr.us-east-1.amazonaws.com/postgres:14,0123456789.dkr.ecr.us-east-1.amazonaws.com/postgres:latest  |
 | registry.fedoraproject.org/fedora:35 |               | 0123456789.dkr.ecr.us-east-1.amazonaws.com/fedora:35                                                               |
 
-### Observe-Only Rows
+### Observation State & Events
 
-A row with **no `Destination` attribute** becomes an observer: the controller
-inspects the remote image on every sweep and records state in three
-DynamoDB attributes (schemaless — no table change required):
+**Every row** — mirrored or observe-only — records three DynamoDB attributes
+on each controller sweep (schemaless, no table change required):
 
 | Attribute     | Meaning                                                     |
 |---------------|-------------------------------------------------------------|
-| `Digest`      | Last observed top-level manifest/index digest (sha256:...)   |
+| `Digest`      | Last observed top-level manifest/index digest of `Source`    |
 | `LastSeen`    | Timestamp of the last successful inspection (heartbeat)      |
-| `LastChanged` | Timestamp of the most recent digest transition               |
+| `LastChanged` | Timestamp of the most recent `Source` digest transition      |
 
-Example — watch a remote image without mirroring it:
+A row with **no `Destination` attribute** is observe-only: it records state
+and nothing else. Example — watch a remote image without mirroring it:
 
 ```
 Source: registry.fedoraproject.org/fedora:42
 ```
 
-On a digest transition, the controller emits an event to the **default
-EventBridge bus** before persisting the new digest:
+### Events
 
-- Source: `ecr-mirror` (the `aws.ecr` source is reserved for AWS)
-- DetailType: `Remote Image Updated`
-- Detail: `source` (the full `registry/repo:tag` ref), `digest`,
-  `previous-digest`, `last-seen`
+All events use source `ecr-mirror` (the `aws.ecr` source is reserved for
+AWS) and detail-type `Remote Image Updated` on the **default EventBridge
+bus**, so a single rule can match every origin. The detail carries `source`
+(the full `registry/repo:tag` ref), `digest`, `previous-digest` (when
+known) and `origin`:
 
-Event-first ordering means a failed `PutEvents` leaves the old digest in
-place and the transition retries on the next sweep (at-least-once
-delivery — a duplicate event is harmless for tag-based pipeline triggers).
-The first observation of a new row seeds state silently without emitting
-an event, so adding rows never event-storms the pipelines.
+- **`origin: observation`** — emitted by the controller when a row's
+  `Source` digest transitions. Event-first ordering: a failed `PutEvents`
+  leaves the old digest in place and the transition retries on the next
+  sweep (at-least-once delivery — duplicates are harmless for tag-based
+  pipeline triggers). The first observation of a row seeds state silently,
+  so adding rows never event-storms subscribed pipelines.
+- **`origin: mirror-copy`** — emitted by `mirror.py` after each successful
+  copy to a **non-ECR destination** (ghcr.io, quay.io, ...), with
+  `detail.source` set to the **destination** reference. Private ECR already
+  raises native `ECR Image Action` events on push, so ECR copies are skipped
+  to avoid duplicates. This closes the gap where outbound mirrors raised no
+  event at all.
 
-Pipelines can subscribe to these events via the `PipelineRemoteTrigger`
-and `RemoteImages` parameters of [aws-codebuild-podman]'s
-`03_codepipeline_containers.yaml` — one pipeline can follow several
-remote images (e.g. a builder and a runtime image) with a single rule,
-matching the full `registry/repo:tag` refs listed in `RemoteImages`.
+Pipelines subscribe to either via the `PipelineRemoteTrigger` and
+`RemoteImages` parameters of [aws-codebuild-podman]'s
+`03_codepipeline_containers.yaml` — one pipeline can follow several refs
+(a builder and a runtime image, or a ghcr.io destination it consumes) with
+a single rule, matching full `registry/repo:tag` strings byte-for-byte.
 
 ## Pre-requisites
 
