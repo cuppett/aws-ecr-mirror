@@ -26,7 +26,7 @@ Parameters:
     Default: 7
 
   ErrorAlarmSnsTopicArn:
-    Description: Optional SNS topic ARN for error alerts (empty disables). Alarms publish on ERROR/Failure/Traceback/fatal matches in the mirror and controller logs, and a rule notifies the same topic when a Batch job ends FAILED (covers timeout/spot kills that leave no error log line). The topic policy must allow cloudwatch.amazonaws.com and events.amazonaws.com to publish (see README).
+    Description: Optional SNS topic ARN for error alerts (empty disables). Alarms publish on ERROR/Error/error/Failure/Traceback/fatal matches in the mirror and controller logs, and a rule notifies the same topic when a Batch job ends FAILED (covers timeout/spot kills that leave no error log line). The topic policy must allow cloudwatch.amazonaws.com and events.amazonaws.com to publish (see README).
     Type: String
     Default: ""
     AllowedPattern: "^$|^arn:aws(-cn)?:sns:[a-z0-9-]+:[0-9]{12}:.+$"
@@ -273,7 +273,7 @@ Resources:
     Condition: HasErrorAlarm
     Properties:
       LogGroupName: !Ref ContainerControllerLogGroup
-      FilterPattern: "?ERROR ?Failure ?Traceback ?fatal"
+      FilterPattern: "?ERROR ?Error ?error ?Failure ?Traceback ?fatal"
       MetricTransformations:
         - MetricValue: "1"
           MetricNamespace: ECRMirror
@@ -326,7 +326,7 @@ Resources:
     Condition: HasErrorAlarm
     Properties:
       LogGroupName: !Ref ContainerMirrorLogGroup
-      FilterPattern: "?ERROR ?Failure ?Traceback ?fatal"
+      FilterPattern: "?ERROR ?Error ?error ?Failure ?Traceback ?fatal"
       MetricTransformations:
         - MetricValue: "1"
           MetricNamespace: ECRMirror
