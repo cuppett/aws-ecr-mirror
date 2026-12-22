@@ -26,7 +26,7 @@ Parameters:
     Default: 7
 
   ErrorAlarmSnsTopicArn:
-    Description: Optional SNS topic ARN for error alerts (empty disables). Alarms publish on ERROR/Error/error/Failure/Traceback/fatal matches in the mirror and controller logs, and a rule notifies the same topic when a Batch job ends FAILED (covers timeout/spot kills that leave no error log line). The topic policy must allow cloudwatch.amazonaws.com and events.amazonaws.com to publish (see README).
+    Description: Optional SNS topic ARN for error alerts (empty disables). Alarms publish on ERROR/Error/Failure/Traceback/fatal/level=error matches in the mirror and controller logs, and a rule notifies the same topic when a Batch job ends FAILED (covers timeout/spot kills that leave no error log line). The topic policy must allow cloudwatch.amazonaws.com and events.amazonaws.com to publish (see README).
     Type: String
     Default: ""
     AllowedPattern: "^$|^arn:aws(-cn)?:sns:[a-z0-9-]+:[0-9]{12}:.+$"
@@ -273,7 +273,7 @@ Resources:
     Condition: HasErrorAlarm
     Properties:
       LogGroupName: !Ref ContainerControllerLogGroup
-      FilterPattern: "?ERROR ?Error ?error ?Failure ?Traceback ?fatal"
+      FilterPattern: "?ERROR ?Error ?Failure ?Traceback ?fatal ?\"level=error\""
       MetricTransformations:
         - MetricValue: "1"
           MetricNamespace: ECRMirror
@@ -285,7 +285,7 @@ Resources:
     Condition: HasErrorAlarm
     Properties:
       AlarmName: !Join ["-", [!Ref "AWS::StackName", "mirror-job-errors"]]
-      AlarmDescription: "Errors matching ERROR/Failure/Traceback/fatal in the aws-ecr-mirror job logs. Metric is 1 per matching log line, summed over 5 minutes."
+      AlarmDescription: "Errors matching ERROR/Error/Failure/Traceback/fatal/level=error in the aws-ecr-mirror job logs. Metric is 1 per matching log line, summed over 5 minutes."
       Namespace: ECRMirror
       MetricName: MirrorJobErrors
       Statistic: Sum
@@ -303,7 +303,7 @@ Resources:
     Condition: HasErrorAlarm
     Properties:
       AlarmName: !Join ["-", [!Ref "AWS::StackName", "controller-job-errors"]]
-      AlarmDescription: "Errors matching ERROR/Failure/Traceback/fatal in the aws-ecr-mirror controller logs. Metric is 1 per matching log line, summed over 5 minutes."
+      AlarmDescription: "Errors matching ERROR/Error/Failure/Traceback/fatal/level=error in the aws-ecr-mirror controller logs. Metric is 1 per matching log line, summed over 5 minutes."
       Namespace: ECRMirror
       MetricName: ControllerJobErrors
       Statistic: Sum
@@ -326,7 +326,7 @@ Resources:
     Condition: HasErrorAlarm
     Properties:
       LogGroupName: !Ref ContainerMirrorLogGroup
-      FilterPattern: "?ERROR ?Error ?error ?Failure ?Traceback ?fatal"
+      FilterPattern: "?ERROR ?Error ?Failure ?Traceback ?fatal ?\"level=error\""
       MetricTransformations:
         - MetricValue: "1"
           MetricNamespace: ECRMirror

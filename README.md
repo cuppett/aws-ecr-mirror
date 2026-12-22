@@ -132,12 +132,15 @@ The above will copy the public fedora:35 image to four separate location/tags.
 
 The `environment.yaml` stack takes an optional `ErrorAlarmSnsTopicArn` parameter.
 When set, metric filters on the mirror and controller log groups count every log
-line matching `ERROR`, `Error`, `error`, `Failure`, `Traceback`, or `fatal` (the
-strings the job scripts and skopeo print on failure — skopeo emits
-`level=fatal msg=...` on copy/push failures and a plain `Error: ...` prefix on
-source/destination initialization failures, none of which must be missed), summed per 5 minutes into the `ECRMirror`
-namespace
-(`MirrorJobErrors` / `ControllerJobErrors`). Alarms
+line matching `ERROR`, `Error`, `Failure`, `Traceback`, `fatal`, or
+`level=error` (the strings the job scripts and skopeo print on failure —
+skopeo emits `level=fatal msg=...` on copy/push failures, a plain `Error: ...`
+prefix on source/destination initialization failures, and `level=error msg=...`
+for other errors), summed per 5 minutes into the `ECRMirror` namespace
+(`MirrorJobErrors` / `ControllerJobErrors`). The `level=error` term is
+deliberately quoted: a bare `error` term also matches AWS SDK response metadata
+such as `x-amzn-errortype`, which appears in successful controller logs and
+would make the controller alarm fire on normal job submissions. Alarms
 `<stack>-mirror-job-errors` / `<stack>-controller-job-errors` fire to the topic
 on any match. Deliberately no OK actions: a quiet 5-minute period is not
 recovery — it only means no further errors were logged, and a real failure still
